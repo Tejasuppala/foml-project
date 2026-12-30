@@ -18,7 +18,10 @@ Answer using ONLY the supplied context.
 If the context does not contain enough information to answer, return exactly UNANSWERABLE.
 Otherwise return only a short answer. Do not include explanations, confidence scores, JSON, or labels."""
 
-CONFIDENCE_SYSTEM_PROMPT = """Estimate the probability that the proposed answer is correct AND supported by the supplied context.
+CONFIDENCE_SYSTEM_PROMPT = """Estimate the probability that the proposed answer is the correct response to the question, given the supplied context.
+
+Important: A response of UNANSWERABLE is correct when the context does not contain enough information to answer the question. Do not assign low confidence merely because the response does not contain a factual answer. Evaluate whether the decision to abstain is correct.
+
 Return only one number between 0 and 1. Do not explain your choice."""
 
 
