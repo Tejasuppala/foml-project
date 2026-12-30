@@ -42,9 +42,13 @@ def token_probability_features(step_scores, generated_token_ids):
     }
 
 def simple_answer_key(text):
+    """Normalize answer text, merging accepted no-answer aliases."""
     text = (text or "").lower().strip()
     text = re.sub(r"[^a-z0-9\s]", " ", text)
-    return " ".join(text.split())
+    key = " ".join(text.split())
+    if key in {"", "unanswerable", "unanswered", "no answer", "not answerable"}:
+        return "__no_answer__"
+    return key
 
 def agreement_score(answers):
     """Fraction of sampled answers matching the modal normalized answer."""
