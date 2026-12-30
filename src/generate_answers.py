@@ -33,6 +33,41 @@ def make_prompt(tokenizer, system_prompt, context, question, answer=None):
     return tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
 
+def split_by_article_title(dataset, seed=42):
+    """Deterministically partition SQuAD validation by article title.
+
+    Titles are assigned as indivisible groups to the currently smaller
+    partition. This approximately balances example counts while guaranteeing
+    that no article title occurs in both validation and test.
+    """
+    from collections import Counter
+
+    title_counts = Counter(str(row.get("title", "")) for row in dataset)
+    if len(title_counts) < 2:
+        raise ValueError("Article-level split requires at least two distinct titles.")
+
+    rng = __import__("random").Random(seed)
+    titles = list(title_counts)
+    rng.shuffle(titles)
+    titles.sort(key=lambda title: title_counts[title], reverse=True)
+
+    validation_titles, test_titles = set(), set()
+    validation_count = test_count = 0
+    for title in titles:
+        if validation_count <= test_count:
+            validation_titles.add(title)
+            validation_count += title_counts[title]
+        else:
+            test_titles.add(title)
+            test_count += title_counts[title]
+
+    validation = dataset.filter(lambda row: str(row.get("title", "")) in validation_titles)
+    test = dataset.filter(lambda row: str(row.get("title", "")) in test_titles)
+    if not validation or not test:
+        raise RuntimeError("Article-level partition produced an empty split.")
+    return validation, test
+
+
 def load_model(model_name, use_4bit=False):
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
     if tokenizer.pad_token_id is None:
@@ -138,7 +173,7 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="0 means entire split (not allowed for test)")
     parser.add_argument(
         "--start-index", type=int, default=0,
-        help="Start position after deterministic shuffle; use 1000 for test when validation used 0:1000.",
+        help="Optional offset within the selected article-disjoint partition.",
     )
     parser.add_argument(
         "--check-against", default="",
@@ -170,41 +205,62 @@ def main():
     if output_path.exists():
         output_path.unlink()
 
-    # SQuAD 2.0 has official train and validation splits, but no separate
-    # public test split. Build a held-out test subset from validation using
-    # the SAME shuffle seed as the existing validation run and a disjoint slice.
-    source_split = "validation" if args.split == "test" else args.split
-    dataset = load_dataset(CFG.dataset_name, split=source_split)
-    if args.split == "test":
+    # SQuAD 2.0 has no separate public test split. Create deterministic,
+    # article-disjoint validation and test partitions from its labelled
+    # validation split. All examples from one article title stay together.
+    source_split = "validation" if args.split in {"validation", "test"} else "train"
+    source_dataset = load_dataset(CFG.dataset_name, split=source_split)
+    if args.split in {"validation", "test"}:
+        validation_partition, test_partition = split_by_article_title(
+            source_dataset, seed=args.seed
+        )
+        dataset = validation_partition if args.split == "validation" else test_partition
         dataset = dataset.shuffle(seed=args.seed)
-        end_index = min(args.start_index + args.limit, len(dataset))
-        if args.start_index >= len(dataset):
-            raise ValueError(f"--start-index {args.start_index} is outside the {len(dataset)}-example source split")
-        dataset = dataset.select(range(args.start_index, end_index))
+    else:
+        dataset = source_dataset.shuffle(seed=args.seed)
 
+    if args.start_index >= len(dataset):
+        raise ValueError(
+            f"--start-index {args.start_index} is outside the {len(dataset)}-example {args.split} partition"
+        )
+    if args.limit > 0:
+        end_index = min(args.start_index + args.limit, len(dataset))
+        dataset = dataset.select(range(args.start_index, end_index))
+    else:
+        dataset = dataset.select(range(args.start_index, len(dataset)))
+
+    if args.split == "test":
         validation_path = Path(args.check_against).expanduser().resolve()
         if not validation_path.is_file():
-            raise FileNotFoundError(f"Cannot verify test split: validation file not found: {validation_path}")
-        validation_ids = set()
+            raise FileNotFoundError(
+                f"Cannot verify test partition: validation file not found: {validation_path}"
+            )
+        validation_ids, validation_titles = set(), set()
         with validation_path.open("r", encoding="utf-8") as handle:
             for line in handle:
                 if line.strip():
-                    validation_ids.add(str(json.loads(line)["id"]))
+                    row = json.loads(line)
+                    validation_ids.add(str(row["id"]))
+                    validation_titles.add(str(row.get("title", "")))
         test_ids = {str(ex["id"]) for ex in dataset}
-        overlap = validation_ids.intersection(test_ids)
-        if overlap:
+        test_titles = {str(ex.get("title", "")) for ex in dataset}
+        id_overlap = validation_ids.intersection(test_ids)
+        title_overlap = validation_titles.intersection(test_titles)
+        if id_overlap or title_overlap:
             raise RuntimeError(
-                f"Test/validation ID overlap detected ({len(overlap)} IDs). "
-                "Aborting before model inference. Check the validation seed and slice."
+                "Validation/test leakage detected: "
+                f"{len(id_overlap)} overlapping IDs and {len(title_overlap)} overlapping article titles. "
+                "Aborting before model inference."
             )
         print(
-            f"Verified disjoint test subset: {len(test_ids)} examples; "
-            f"{len(overlap)} overlapping validation IDs. Source: {source_split}[{args.start_index}:{end_index}]"
+            f"Verified article-disjoint test partition: {len(test_ids)} examples, "
+            f"{len(test_titles)} article titles; no shared IDs or titles."
         )
-    elif args.limit > 0:
-        dataset = dataset.shuffle(seed=args.seed)
-        end_index = min(args.start_index + args.limit, len(dataset))
-        dataset = dataset.select(range(args.start_index, end_index))
+    elif args.split == "validation":
+        print(
+            f"Validation partition: {len(dataset)} selected examples across "
+            f"{len({str(ex.get('title', '')) for ex in dataset})} article titles."
+        )
 
     model, tokenizer = load_model(args.model, args.use_4bit)
     for ex in tqdm(dataset, desc=f"Generating {args.split}"):
