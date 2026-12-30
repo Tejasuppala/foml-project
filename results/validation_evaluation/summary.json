@@ -1,0 +1,11 @@
+{
+  "examples": 1000,
+  "threshold": 0.8,
+  "coverage": 0.196,
+  "answered_examples": 196,
+  "selective_accuracy": 0.7653061224489796,
+  "selective_risk": 0.23469387755102045,
+  "calibrator_AUROC": 0.6908935863166008,
+  "calibrator_Brier": 0.216407532497465,
+  "calibrator_ECE": 0.05178817102761832
+}

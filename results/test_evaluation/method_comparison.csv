@@ -1,0 +1,7 @@
+method,AUROC_correctness,Brier,ECE
+self_reported_confidence,0.5567895833333334,,
+mean_token_probability,0.644175,,
+mean_token_entropy,0.6503666666666668,,
+mean_token_nll,0.6472208333333334,,
+self_consistency,0.6397854166666667,,
+combined_calibrator,0.6808291666666666,0.21334846812737504,0.06731368533101736
