@@ -262,8 +262,22 @@ def main():
     results = pd.DataFrame(rows).sort_values("AUROC", ascending=False)
     results.to_csv(outdir / "ablation_results.csv", index=False)
 
-    # Paired bootstrap comparisons against the full model.
+    # Compare the full calibrator with the strongest raw standalone signal.
+    # This is a paired comparison: both scores use the same validation rows.
+    if "min_token_probability" not in valid.columns:
+        raise ValueError("Validation data is missing min_token_probability.")
+    raw_baseline = pd.to_numeric(
+        valid["min_token_probability"], errors="coerce"
+    ).to_numpy(dtype=float)
+    finite = np.isfinite(raw_baseline)
+    replacement = np.nanmedian(raw_baseline) if finite.any() else 0.0
+    raw_baseline[~finite] = replacement
+    probability_by_experiment["minimum_token_probability"] = raw_baseline
+
+    # Paired bootstrap comparisons. The first comparison is the headline
+    # full-calibrator versus minimum-token-probability baseline.
     comparisons = [
+        ("full_model", "minimum_token_probability"),
         ("full_model_without_num_scored_tokens", "full_model"),
         ("token_uncertainty_only", "full_model"),
         ("token_uncertainty_plus_self_consistency", "full_model"),
