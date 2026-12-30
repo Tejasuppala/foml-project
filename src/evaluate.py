@@ -15,7 +15,9 @@ RAW_SIGNALS = {
     "mean_token_probability": True,
     "mean_token_entropy": False,
     "mean_token_nll": False,
+    "min_token_probability": True,
     "self_consistency": True,
+    "num_scored_tokens": True,
 }
 
 
@@ -147,6 +149,27 @@ def main():
         "ECE": expected_calibration_error(y, p_cal),
     })
     pd.DataFrame(results).to_csv(outdir / "method_comparison.csv", index=False)
+
+    # Diagnose self-reported confidence by correctness and answerability.
+    if "self_reported_confidence" in df and "is_impossible" in df:
+        diagnostic = df.copy()
+        diagnostic["question_type"] = np.where(
+            diagnostic["is_impossible"].astype(bool), "unanswerable", "answerable"
+        )
+        diagnostic["correctness_group"] = np.where(y == 1, "correct", "incorrect")
+        diagnostic["self_reported_confidence"] = pd.to_numeric(
+            diagnostic["self_reported_confidence"], errors="coerce"
+        )
+        confidence_diagnostic = (
+            diagnostic.groupby(
+                ["question_type", "correctness_group"], dropna=False
+            )["self_reported_confidence"]
+            .agg(["count", "mean", "median", "std"])
+            .reset_index()
+        )
+        confidence_diagnostic.to_csv(
+            outdir / "self_confidence_by_group.csv", index=False
+        )
 
     # Risk-coverage plot.
     plt.figure()
