@@ -63,12 +63,14 @@ python -m venv .venv
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-# Generate training and validation predictions.
+# Generate training predictions.
 python -m src.generate_answers --split train --limit 2000 --output outputs/train_predictions.jsonl
-python -m src.generate_answers --split validation --limit 1000 --output outputs/validation_predictions.jsonl
 
-# Generate a disjoint 1,000-example test subset from the shuffled validation split.
-python -m src.generate_answers --split test --limit 1000 --start-index 1000 \
+# Create article-disjoint validation and test partitions from SQuAD's
+# official validation split. Each article title belongs to only one partition.
+python -m src.generate_answers --split validation --limit 1000 --seed 42 \
+  --output outputs/validation_predictions.jsonl
+python -m src.generate_answers --split test --limit 1000 --seed 42 \
   --check-against outputs/validation_predictions.jsonl \
   --output outputs/test_predictions.jsonl
 
@@ -92,9 +94,11 @@ python -m src.ablation --train outputs/train_predictions.scored.csv \
   --validation outputs/validation_predictions.scored.csv --outdir outputs/ablation
 ```
 
-The test command uses the deterministic shuffle seed from `config.py` (42 by default), starts at index 1,000, and checks that its IDs do not overlap with the validation prediction file. The `--limit` option controls the number of examples generated; generation can be expensive because each example uses the language model and sampled answers.
+Validation and test are now assigned by article title from the labelled official SQuAD 2.0 validation split. The partitioner deterministically assigns complete article titles to one side, approximately balancing example counts; it does not split examples from the same article across validation and test. The test command checks both ID and title overlap against the validation prediction file. The `--limit` option selects a prefix within the assigned partition; use the same seed for both commands. Generation can be expensive because each example uses the language model and sampled answers.
 
-The commands above describe the available pipeline, but they do **not** reproduce every headline number in this README from the currently committed artifacts. In particular, the checked-in `results/validation_evaluation/summary.json` and `results/test_evaluation/summary.json` contain older metrics that differ from the corrected results reported below. Those artifacts are retained as-is rather than being replaced with unverified files. Also, the current `src/evaluate.py` standalone comparison list does not include `min_token_probability` or `num_scored_tokens`, although both are included in the seven-feature calibrator and ablation feature definitions. Consequently, its current method-comparison output does not independently report all seven signals.
+**Result status:** the metrics in the Results section below describe the earlier example-level split and are retained as historical, preliminary results. They are not results from the new article-disjoint split. The checked-in evaluation summaries are also from the earlier run and have not yet been regenerated. Do not treat either set as the final result of the revised protocol. Run the complete pipeline and replace the reported numbers only after the new outputs have been inspected and verified.
+
+The updated `src/evaluate.py` reports all seven raw signals in its standalone comparison and writes `self_confidence_by_group.csv`, which summarizes self-reported confidence by answerability and correctness. The updated `src/ablation.py` includes a paired-bootstrap comparison between the full calibrator and minimum token probability.
 
 ### Ablation scripts
 
@@ -108,23 +112,23 @@ No `LICENSE` file is currently included. Therefore, the repository does not gran
 
 We use **SQuAD 2.0**, a reading-comprehension dataset containing questions that are answerable from a passage and questions for which the passage does not contain an answer. This makes it suitable for studying abstention as well as answer correctness.
 
-The experiment uses the following subsets:
+The revised protocol uses the following subsets:
 
 | Partition | Examples | Source and purpose |
 |---|---:|---|
 | Training | 2,000 | Subset of the official training split; used to fit the calibrator |
-| Validation | 1,000 | First 1,000 examples after shuffling the official validation split with seed 42; used for assessment |
-| Held-out test subset | 1,000 | Next 1,000 examples from the same shuffled validation split; used for final evaluation |
+| Validation | Up to 1,000 | Article-title partition of the official validation split; used for model assessment |
+| Held-out test subset | Up to 1,000 | Complementary article-title partition of the official validation split; used for final evaluation |
 
-The validation and test subsets are disjoint. The test subset is **not** the hidden official SQuAD test set; it is a held-out subset of the labelled official validation split.
+Validation and test are disjoint by both example ID and article title. The exact counts depend on the number and sizes of article groups and may be lower than 1,000 when the selected partition is smaller. The test subset is **not** the hidden official SQuAD test set; it is drawn from the labelled official validation split.
 
 ## 5. Method
 
-### 4.1 Answer generation
+### 5.1 Answer generation
 
 We use Qwen2.5-3B-Instruct to generate answers conditioned on the passage and question. For each example, the experiment generates one greedy answer and four sampled answers. Sampling uses temperature 0.8 and top-p 0.9. The base language model is not fine-tuned for this project; only the post-hoc calibrator is fitted.
 
-### 4.2 Uncertainty features
+### 5.2 Uncertainty features
 
 Seven signals are extracted for each generated answer:
 
@@ -140,7 +144,7 @@ Seven signals are extracted for each generated answer:
 
 Entropy and negative log-likelihood are uncertainty measures, so their direction is reversed when they are used as confidence-ranking scores.
 
-### 4.3 Scoring and calibration
+### 5.3 Scoring and calibration
 
 Generated answers are evaluated against the SQuAD reference answers using normalized exact match and token-level F1. The binary correctness label is 1 when F1 is at least 0.5 and 0 otherwise.
 
@@ -148,7 +152,7 @@ For unanswerable questions, the following normalized outputs are accepted as cor
 
 The seven features are combined using logistic regression. Missing feature values are handled using median imputation with missingness indicators, followed by standardization. The calibrator is fitted on the training predictions. Validation data is used to assess the model and inspect the operating threshold; test data is used for the reported held-out evaluation.
 
-### 4.4 Selective prediction
+### 5.4 Selective prediction
 
 Let `p` be the calibrated probability that an answer is correct, and let `τ` be the decision threshold:
 
@@ -159,13 +163,13 @@ Let `p` be the calibrated probability that an answer is correct, and let `τ` be
 
 ## 6. Results
 
-### 5.1 Correctness ranking
+### 6.1 Correctness ranking
 
 On the held-out test subset, the combined calibrator achieves an AUROC of **0.7177**, compared with **0.6411** for the strongest standalone signal, minimum token probability.
 
 The AUROC improvement is **0.0766**. A paired bootstrap with 2,000 resamples gives a 95% percentile confidence interval of **[0.04886, 0.10521]** for this difference.
 
-### 5.2 Selective performance
+### 6.2 Selective performance
 
 At `τ = 0.8`, the combined calibrator answers 30.9% of test questions. Among accepted answers, 82.20% are correct, corresponding to a selective risk of 17.80%. Without abstention, test correctness is 68.80%.
 
@@ -177,7 +181,7 @@ At `τ = 0.8`, the combined calibrator answers 30.9% of test questions. Among ac
 
 The difference between answerable and unanswerable questions is substantial. In particular, accepted answers to unanswerable questions remain less reliable, indicating that no-answer detection is an important area for improvement.
 
-### 5.3 Calibration and ablation
+### 6.3 Calibration and ablation
 
 On validation, the combined calibrator achieves AUROC **0.7179**, Brier score **0.1881** and ECE **0.0403**. On test, its Brier score is **0.1777** and ECE is **0.0247**.
 
