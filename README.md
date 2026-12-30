@@ -52,6 +52,46 @@ foml-project/
 
 The Python modules in `src/` implement answer generation, feature extraction, scoring, calibration, evaluation and ablation experiments. The remaining directories organize the experiment notebook, result artifacts, figures, literature and final submission documents.
 
+## 5. Reproducing the pipeline
+
+Run these commands from the repository root. Answer generation requires a compatible PyTorch installation and sufficient memory for Qwen2.5-3B-Instruct.
+
+```bash
+python -m venv .venv
+# Activate the environment, then install dependencies.
+pip install -r requirements.txt
+
+# Generate the training and validation subsets.
+python -m src.generate_answers --split train --limit 2000 --output outputs/train_predictions.jsonl
+python -m src.generate_answers --split validation --limit 1000 --output outputs/validation_predictions.jsonl
+
+# Generate the disjoint held-out subset from the shuffled validation split.
+python -m src.generate_answers --split test --limit 1000 --start-index 1000 \
+  --check-against outputs/validation_predictions.jsonl \
+  --output outputs/test_predictions.jsonl
+
+# Score each prediction file.
+python -m src.score_answers --input outputs/train_predictions.jsonl
+python -m src.score_answers --input outputs/validation_predictions.jsonl
+python -m src.score_answers --input outputs/test_predictions.jsonl
+
+# Fit the calibrator on training data.
+python -m src.train_calibrator --input outputs/train_predictions.scored.csv \
+  --model-out outputs/calibrator.joblib
+
+# Evaluate validation and test separately.
+python -m src.evaluate --input outputs/validation_predictions.scored.csv \
+  --calibrator outputs/calibrator.joblib --outdir outputs/validation_evaluation
+python -m src.evaluate --input outputs/test_predictions.scored.csv \
+  --calibrator outputs/calibrator.joblib --outdir outputs/test_evaluation
+
+# Run ablations using training and validation data.
+python -m src.ablation --train outputs/train_predictions.scored.csv \
+  --validation outputs/validation_predictions.scored.csv --outdir outputs/ablation
+```
+
+The test-generation script uses the same shuffle seed as validation and selects the next 1,000 examples. It checks prediction IDs against the validation file before starting inference.
+
 ## 3. Dataset and experimental split
 
 We use **SQuAD 2.0**, a reading-comprehension dataset containing questions that are answerable from a passage and questions for which the passage does not contain an answer. This makes it suitable for studying abstention as well as answer correctness.
