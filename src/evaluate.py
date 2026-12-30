@@ -16,8 +16,8 @@ RAW_SIGNALS = {
     "mean_token_entropy": False,
     "mean_token_nll": False,
     "min_token_probability": True,
-    "min_token_probability": True,
     "self_consistency": True,
+    "num_scored_tokens": True,
 }
 
 
