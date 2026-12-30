@@ -52,47 +52,59 @@ foml-project/
 
 The Python modules in `src/` implement answer generation, feature extraction, scoring, calibration, evaluation and ablation experiments. The remaining directories organize the experiment notebook, result artifacts, figures, literature and final submission documents.
 
-## 5. Reproducing the pipeline
+## 3. Reproducing the pipeline
 
-Run these commands from the repository root. Answer generation requires a compatible PyTorch installation and sufficient memory for Qwen2.5-3B-Instruct.
+Run the commands from the repository root. The scripts download SQuAD 2.0 through the Hugging Face Datasets library and download the model from Hugging Face on first use; no manual dataset file path is required. Answer generation requires a compatible PyTorch installation and sufficient memory for Qwen2.5-3B-Instruct. The default model and dataset identifiers are defined in `config.py`.
 
 ```bash
+# Create and activate an environment (Windows PowerShell activation shown).
 python -m venv .venv
-# Activate the environment, then install dependencies.
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-# Generate the training and validation subsets.
+# Generate training and validation predictions.
 python -m src.generate_answers --split train --limit 2000 --output outputs/train_predictions.jsonl
 python -m src.generate_answers --split validation --limit 1000 --output outputs/validation_predictions.jsonl
 
-# Generate the disjoint held-out subset from the shuffled validation split.
+# Generate a disjoint 1,000-example test subset from the shuffled validation split.
 python -m src.generate_answers --split test --limit 1000 --start-index 1000 \
   --check-against outputs/validation_predictions.jsonl \
   --output outputs/test_predictions.jsonl
 
-# Score each prediction file.
+# Score predictions; by default, each .jsonl file produces a matching .scored.csv file.
 python -m src.score_answers --input outputs/train_predictions.jsonl
 python -m src.score_answers --input outputs/validation_predictions.jsonl
 python -m src.score_answers --input outputs/test_predictions.jsonl
 
-# Fit the calibrator on training data.
+# Train the calibrator using training predictions only.
 python -m src.train_calibrator --input outputs/train_predictions.scored.csv \
   --model-out outputs/calibrator.joblib
 
-# Evaluate validation and test separately.
+# Evaluate validation and test predictions separately.
 python -m src.evaluate --input outputs/validation_predictions.scored.csv \
   --calibrator outputs/calibrator.joblib --outdir outputs/validation_evaluation
 python -m src.evaluate --input outputs/test_predictions.scored.csv \
   --calibrator outputs/calibrator.joblib --outdir outputs/test_evaluation
 
-# Run ablations using training and validation data.
+# Run feature ablations on training and validation data.
 python -m src.ablation --train outputs/train_predictions.scored.csv \
   --validation outputs/validation_predictions.scored.csv --outdir outputs/ablation
 ```
 
-The test-generation script uses the same shuffle seed as validation and selects the next 1,000 examples. It checks prediction IDs against the validation file before starting inference.
+The test command uses the deterministic shuffle seed from `config.py` (42 by default), starts at index 1,000, and checks that its IDs do not overlap with the validation prediction file. The `--limit` option controls the number of examples generated; generation can be expensive because each example uses the language model and sampled answers.
 
-## 3. Dataset and experimental split
+The commands above describe the available pipeline, but they do **not** reproduce every headline number in this README from the currently committed artifacts. In particular, the checked-in `results/validation_evaluation/summary.json` and `results/test_evaluation/summary.json` contain older metrics that differ from the corrected results reported below. Those artifacts are retained as-is rather than being replaced with unverified files. Also, the current `src/evaluate.py` standalone comparison list does not include `min_token_probability` or `num_scored_tokens`, although both are included in the seven-feature calibrator and ablation feature definitions. Consequently, its current method-comparison output does not independently report all seven signals.
+
+### Ablation scripts
+
+`src/ablation.py` is the primary ablation entry point documented above. It includes feature-family and leave-one-feature-out experiments, along with paired-bootstrap AUROC comparisons. `src/ablation_updated.py` is an alternate implementation of the feature-group and leave-one-out analysis; it does not implement the same paired-bootstrap comparison output. Both files are retained in the repository, so use `src/ablation.py` when reproducing the ablation workflow described here.
+
+### Usage and licensing
+
+No `LICENSE` file is currently included. Therefore, the repository does not grant an explicit open-source license; do not assume that reuse, redistribution, or modification is permitted.
+
+## 4. Dataset and experimental split
 
 We use **SQuAD 2.0**, a reading-comprehension dataset containing questions that are answerable from a passage and questions for which the passage does not contain an answer. This makes it suitable for studying abstention as well as answer correctness.
 
@@ -106,7 +118,7 @@ The experiment uses the following subsets:
 
 The validation and test subsets are disjoint. The test subset is **not** the hidden official SQuAD test set; it is a held-out subset of the labelled official validation split.
 
-## 4. Method
+## 5. Method
 
 ### 4.1 Answer generation
 
@@ -145,7 +157,7 @@ Let `p` be the calibrated probability that an answer is correct, and let `τ` be
 
 **Coverage** is the fraction of questions answered. **Selective risk** is the error rate among the answered questions; selective accuracy is one minus selective risk. The reported operating point is `τ = 0.8`. This is an evaluated operating point, not a threshold formally optimized to satisfy a prespecified risk constraint.
 
-## 5. Results
+## 6. Results
 
 ### 5.1 Correctness ranking
 
@@ -171,7 +183,7 @@ On validation, the combined calibrator achieves AUROC **0.7179**, Brier score **
 
 The validation ablation study shows that token-level uncertainty features carry much of the predictive signal. The combination of token signals and self-reported confidence achieves AUROC 0.7196, while token signals alone achieve 0.7191. The full seven-feature model achieves 0.7179. These small differences were not tested for statistical significance.
 
-## 6. Discussion and limitations
+## 7. Discussion and limitations
 
 The results suggest that combining heterogeneous uncertainty signals can improve the ranking of correct and incorrect answers compared with the strongest individual signal in this experiment. The improvement is supported by the paired-bootstrap interval, which is positive over the reported interval.
 
@@ -186,14 +198,14 @@ Several limitations qualify this result:
 
 A practical lesson from the experiment is that small implementation details in answer normalization and no-answer handling can materially affect measured performance. Overall metrics also conceal important differences between answerable and unanswerable examples, so class-wise evaluation is necessary.
 
-## 7. Future work
+## 8. Future work
 
 Further work could evaluate the approach across more datasets, domains and model sizes; develop features specifically for detecting unanswerable questions; select thresholds against a prespecified risk or coverage target; and test robustness to changes in prompts, decoding settings and sampling variability. An independent test set would provide a stronger assessment of generalization.
 
-## 8. References
+## 9. References
 
 1. P. Rajpurkar, R. Jia and P. Liang, “Know What You Don’t Know: Unanswerable Questions for SQuAD,” *Proceedings of ACL*, 2018. [Paper](https://aclanthology.org/P18-2124/).
-2. A. Vaswani et al. — Qwen2.5-3B-Instruct model card and model documentation. [Hugging Face model page](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct).
+2. Qwen Team, “Qwen2.5-3B-Instruct” model card and model documentation. [Hugging Face model page](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct).
 3. C. Guo, G. Pleiss, Y. Sun and K. Q. Weinberger, “On Calibration of Modern Neural Networks,” *Proceedings of ICML*, 2017. [Paper](https://proceedings.mlr.press/v70/guo17a.html).
 4. Y. Geifman and R. El-Yaniv, “Selective Classification for Deep Neural Networks,” *Advances in Neural Information Processing Systems*, 2017. [Paper](https://papers.nips.cc/paper_files/paper/2017/hash/4a8423d5e91fda00bb7e46540e2b0cf1-Abstract.html).
 5. S. Kadavath et al., “Language Models (Mostly) Know What They Know,” 2022. [arXiv](https://arxiv.org/abs/2207.05221).
