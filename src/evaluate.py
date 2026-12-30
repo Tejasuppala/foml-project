@@ -15,7 +15,10 @@ RAW_SIGNALS = {
     "mean_token_probability": True,
     "mean_token_entropy": False,
     "mean_token_nll": False,
+    "min_token_probability": True,
     "self_consistency": True,
+    # Retained as a standalone diagnostic; larger counts are ranked as higher confidence.
+    "num_scored_tokens": True,
 }
 
 
