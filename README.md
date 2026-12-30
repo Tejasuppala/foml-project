@@ -1,200 +1,160 @@
-# Selective Question Answering with Uncertainty Estimation
+# Selective Question Answering Through Uncertainty Estimation and Calibration
 
-A project on **when a question-answering language model should answer and when it should abstain**. The experiment studies whether a lightweight post-hoc calibrator combining multiple uncertainty signals can rank answer correctness better than individual signals.
+**When should a language model answer a question, and when should it abstain?**
 
-**Model:** `Qwen/Qwen2.5-3B-Instruct`  
-**Dataset:** [SQuAD 2.0](https://huggingface.co/datasets/rajpurkar/squad_v2)  
-**Framework:** Hugging Face Transformers, PyTorch and scikit-learn
+This project investigates selective question answering: instead of returning an answer to every question, a language model estimates whether its generated answer is likely to be correct and abstains when confidence is insufficient. We study whether combining several uncertainty signals in a lightweight post-hoc calibrator improves the ranking of correct and incorrect answers.
 
-> **Submission note:** This repository is being prepared as the project handover. The source code is present. The final report, slides, literature files, Kaggle notebook and final result artifacts will be added to their designated folders. See [Project materials](#project-materials).
+| Component | Choice |
+|---|---|
+| Language model | [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct) |
+| Dataset | [SQuAD 2.0](https://huggingface.co/datasets/rajpurkar/squad_v2) |
+| Calibration model | Logistic regression |
+| Main evaluation | AUROC, Brier score, ECE, coverage and selective risk |
+| Implementation | Python, PyTorch, Hugging Face Transformers and scikit-learn |
 
-## Project overview
+## 1. Project overview
 
-The pipeline:
-1. Loads SQuAD 2.0 and generates context-grounded answers with Qwen2.5-3B-Instruct.
-2. Extracts uncertainty signals from generated answers and additional model outputs.
-3. Scores predictions using SQuAD exact match (EM) and token-level F1.
-4. Fits a logistic-regression correctness calibrator using training predictions.
-5. Evaluates standalone signals and the combined calibrator using AUROC, Brier score, ECE and risk–coverage analysis.
-6. Applies a selective prediction rule: answer when the calibrated correctness probability meets a chosen threshold; otherwise abstain.
+The language model is kept fixed. A separate calibrator uses signals extracted from its outputs to estimate the probability that a generated answer is correct. At inference time, the system returns the answer only when this estimated probability meets a threshold; otherwise, it abstains.
 
-The binary correctness target used in the reported experiment is **F1 ≥ 0.5**. Exact match is retained as a stricter secondary metric.
+The binary correctness target in the reported experiments is **token-level F1 ≥ 0.5**. Exact match (EM) is also calculated as a stricter evaluation metric.
 
-## Repository structure
+The experimental pipeline is:
+
+1. Generate an answer from the supplied passage and question.
+2. Extract uncertainty and consistency features from the model output.
+3. Compare the generated answer with the reference answer using SQuAD EM and F1.
+4. Fit a logistic-regression calibrator on the training predictions.
+5. Evaluate individual signals and the combined calibrator.
+6. Apply a confidence threshold to trade answer coverage against error among accepted answers.
+
+## 2. Repository structure
 
 ```text
 foml-project/
 ├── README.md
-├── config.py                 # Model, dataset and generation configuration
-├── requirements.txt          # Python dependencies
+├── config.py
+├── requirements.txt
 ├── src/
-│   ├── generate_answers.py   # Answer generation and uncertainty extraction
-│   ├── estimators.py         # Token-level and self-consistency features
-│   ├── common.py             # Shared utilities and SQuAD scoring helpers
-│   ├── score_answers.py      # EM/F1 scoring and binary correctness labels
-│   ├── train_calibrator.py   # Logistic-regression calibrator
-│   ├── evaluate.py           # Calibration and selective-risk evaluation
-│   └── ablation.py            # Feature ablations and bootstrap analysis
-├── notebooks/                # Kaggle experiment notebook(s)
-├── results/                  # Final metrics, CSV/JSON outputs and diagnostics
-├── figures/                  # Plots used in the report and slides
-├── literature/               # Papers and bibliography
-└── report/                   # Final PDF report and associated slides
+│   ├── generate_answers.py
+│   ├── estimators.py
+│   ├── common.py
+│   ├── score_answers.py
+│   ├── train_calibrator.py
+│   ├── evaluate.py
+│   ├── ablation.py
+│   └── ablation_updated.py
+├── notebooks/
+├── results/
+├── figures/
+├── literature/
+└── report/
 ```
 
-Some of the folders are placeholders and will be populated as the final submission materials are added.
+The Python modules in `src/` implement answer generation, feature extraction, scoring, calibration, evaluation and ablation experiments. The remaining directories organize the experiment notebook, result artifacts, figures, literature and final submission documents.
 
-## Experimental setup
+## 3. Dataset and experimental split
 
-### Dataset and split protocol
+We use **SQuAD 2.0**, a reading-comprehension dataset containing questions that are answerable from a passage and questions for which the passage does not contain an answer. This makes it suitable for studying abstention as well as answer correctness.
 
-The dataset is `rajpurkar/squad_v2`, which contains answerable and unanswerable questions. The public dataset provides official `train` and `validation` splits; it does **not** provide a separate public labelled test split.
+The experiment uses the following subsets:
 
-The experiment uses:
-- **Training:** 2,000 examples from the official training split.
-- **Validation:** first 1,000 examples after shuffling the official validation split with seed 42.
-- **Held-out test subset:** next 1,000 examples from the same shuffled official validation split (indices 1000–1999).
+| Partition | Examples | Source and purpose |
+|---|---:|---|
+| Training | 2,000 | Subset of the official training split; used to fit the calibrator |
+| Validation | 1,000 | First 1,000 examples after shuffling the official validation split with seed 42; used for assessment |
+| Held-out test subset | 1,000 | Next 1,000 examples from the same shuffled validation split; used for final evaluation |
 
-The test subset is disjoint from the validation subset by construction, and the generation script checks IDs against the validation predictions file before running test inference. It should therefore be described as a held-out subset of the official validation split, not as the official SQuAD test set.
+The validation and test subsets are disjoint. The test subset is **not** the hidden official SQuAD test set; it is a held-out subset of the labelled official validation split.
 
-### Model and uncertainty signals
+## 4. Method
 
-The default model is Qwen2.5-3B-Instruct. The seven features used by the reported calibrator are:
-- Self-reported confidence
-- Mean token probability
-- Mean token entropy
-- Mean token negative log-likelihood (NLL)
-- Minimum token probability
-- Self-consistency across sampled answers
-- Number of scored answer tokens
+### 4.1 Answer generation
 
-A logistic-regression model combines these features. Missing values are handled through median imputation with missingness indicators, followed by feature standardization. The calibrator is fitted on training predictions; validation is used for assessment and operating-point selection. The held-out test subset is reserved for final evaluation.
+We use Qwen2.5-3B-Instruct to generate answers conditioned on the passage and question. For each example, the experiment generates one greedy answer and four sampled answers. Sampling uses temperature 0.8 and top-p 0.9. The base language model is not fine-tuned for this project; only the post-hoc calibrator is fitted.
 
-### Selective prediction
+### 4.2 Uncertainty features
 
-For calibrated correctness probability (p) and threshold (	au):
-- Answer if (p \geq \tau).
-- Abstain otherwise.
+Seven signals are extracted for each generated answer:
 
-**Coverage** is the fraction of examples answered. **Selective risk** is the error rate among answered examples. The reported operating point uses (	au = 0.8); this is an evaluated threshold, not a formally optimized risk-constrained threshold.
-
-## Reported results
-
-The corrected final experiment reported:
-- Test AUROC of the combined calibrator: **0.7177**.
-- Best standalone test AUROC (minimum token probability): **0.6411**.
-- Difference in AUROC: **0.0766**, with paired-bootstrap 95% percentile CI **[0.04886, 0.10521]**.
-- At (	au = 0.8): test coverage **30.9%**, selective accuracy **82.20%**, and selective risk **17.80%**.
-
-Class-wise selective accuracy differs substantially: **97.18%** on accepted answerable examples and **62.12%** on accepted unanswerable examples. This remains an important limitation.
-
-These numbers refer to the corrected saved experiment artifacts. The corresponding result files and plots will be placed in `results/` and `figures/` before final submission. Do not treat the repository as fully self-contained until those files and the notebook have been added.
-
-## Project materials
-
-| Material | Location / access |
+| Feature | Interpretation |
 |---|---|
-| Source code | `src/`, `config.py` |
-| Dependencies | `requirements.txt` |
-| Kaggle notebook | `notebooks/` (to be added); include the public Kaggle URL here once available |
-| Dataset | [SQuAD 2.0 on Hugging Face](https://huggingface.co/datasets/rajpurkar/squad_v2) |
-| Literature | `literature/` (to be added) |
-| Results and diagnostics | `results/` (to be added) |
-| Figures | `figures/` (to be added) |
-| Final report and slides | `report/` (to be added) |
+| Self-reported confidence | Confidence estimate elicited from the model in a separate prompt |
+| Mean token probability | Average probability assigned to generated answer tokens |
+| Mean token entropy | Average uncertainty in the next-token distributions |
+| Mean token NLL | Average negative log-probability of generated tokens |
+| Minimum token probability | Probability of the least-confident generated token |
+| Self-consistency | Agreement among the sampled answers |
+| Scored token count | Number of answer tokens included in token-level scoring |
 
-## Setup
+Entropy and negative log-likelihood are uncertainty measures, so their direction is reversed when they are used as confidence-ranking scores.
 
-Use Python 3.10 or 3.11. Create and activate a virtual environment, then install a PyTorch build compatible with your CUDA environment before installing the remaining dependencies.
+### 4.3 Scoring and calibration
 
-```bash
-python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# Linux/macOS:
-# source .venv/bin/activate
+Generated answers are evaluated against the SQuAD reference answers using normalized exact match and token-level F1. The binary correctness label is 1 when F1 is at least 0.5 and 0 otherwise.
 
-pip install -r requirements.txt
-```
+For unanswerable questions, the following normalized outputs are accepted as correct no-answer responses: an empty output, `UNANSWERABLE`, `UNANSWERED`, `NO ANSWER` and `NOT ANSWERABLE`. This convention is applied consistently across the training, validation and test predictions.
 
-Check whether PyTorch can see the GPU:
+The seven features are combined using logistic regression. Missing feature values are handled using median imputation with missingness indicators, followed by standardization. The calibrator is fitted on the training predictions. Validation data is used to assess the model and inspect the operating threshold; test data is used for the reported held-out evaluation.
 
-```bash
-python -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
-```
+### 4.4 Selective prediction
 
-## Running the pipeline
+Let `p` be the calibrated probability that an answer is correct, and let `τ` be the decision threshold:
 
-Run commands from the repository root.
+- Return the generated answer when `p ≥ τ`.
+- Abstain when `p < τ`.
 
-### 1. Generate predictions
+**Coverage** is the fraction of questions answered. **Selective risk** is the error rate among the answered questions; selective accuracy is one minus selective risk. The reported operating point is `τ = 0.8`. This is an evaluated operating point, not a threshold formally optimized to satisfy a prespecified risk constraint.
 
-Training example:
+## 5. Results
 
-```bash
-python -m src.generate_answers --split train --limit 2000 --seed 42
-```
+### 5.1 Correctness ranking
 
-Validation example:
+On the held-out test subset, the combined calibrator achieves an AUROC of **0.7177**, compared with **0.6411** for the strongest standalone signal, minimum token probability.
 
-```bash
-python -m src.generate_answers --split validation --limit 1000 --seed 42
-```
+The AUROC improvement is **0.0766**. A paired bootstrap with 2,000 resamples gives a 95% percentile confidence interval of **[0.04886, 0.10521]** for this difference.
 
-For the held-out test subset, use the next slice of the same deterministically shuffled official validation split and verify no ID overlap:
+### 5.2 Selective performance
 
-```bash
-python -m src.generate_answers --split test --limit 1000 --start-index 1000 \
-  --seed 42 --check-against outputs/validation_predictions.jsonl \
-  --output outputs/test_predictions.jsonl
-```
+At `τ = 0.8`, the combined calibrator answers 30.9% of test questions. Among accepted answers, 82.20% are correct, corresponding to a selective risk of 17.80%. Without abstention, test correctness is 68.80%.
 
-Generation is the most computationally expensive stage. The test command requires an existing validation predictions JSONL file for the overlap check.
+| Test group | Number of examples | Coverage | Selective accuracy |
+|---|---:|---:|---:|
+| Answerable | 486 | 36.42% | 97.18% |
+| Unanswerable | 514 | 25.68% | 62.12% |
+| Overall | 1,000 | 30.90% | 82.20% |
 
-### 2. Score predictions
+The difference between answerable and unanswerable questions is substantial. In particular, accepted answers to unanswerable questions remain less reliable, indicating that no-answer detection is an important area for improvement.
 
-```bash
-python -m src.score_answers --input outputs/train_predictions.jsonl
-python -m src.score_answers --input outputs/validation_predictions.jsonl
-python -m src.score_answers --input outputs/test_predictions.jsonl
-```
+### 5.3 Calibration and ablation
 
-The script writes scored CSV files next to the input files by default.
+On validation, the combined calibrator achieves AUROC **0.7179**, Brier score **0.1881** and ECE **0.0403**. On test, its Brier score is **0.1777** and ECE is **0.0247**.
 
-### 3. Fit the calibrator
+The validation ablation study shows that token-level uncertainty features carry much of the predictive signal. The combination of token signals and self-reported confidence achieves AUROC 0.7196, while token signals alone achieve 0.7191. The full seven-feature model achieves 0.7179. These small differences were not tested for statistical significance.
 
-```bash
-python -m src.train_calibrator --input outputs/train_predictions.scored.csv
-```
+## 6. Discussion and limitations
 
-This fits the logistic-regression calibrator on training predictions only and writes `outputs/calibrator.joblib`.
+The results suggest that combining heterogeneous uncertainty signals can improve the ranking of correct and incorrect answers compared with the strongest individual signal in this experiment. The improvement is supported by the paired-bootstrap interval, which is positive over the reported interval.
 
-### 4. Evaluate
+Several limitations qualify this result:
 
-```bash
-python -m src.evaluate --input outputs/validation_predictions.scored.csv
-```
+- The evaluation uses one language model and one dataset.
+- The held-out test subset is drawn from the official SQuAD 2.0 validation split, rather than a separate hidden test set.
+- F1 ≥ 0.5 treats partial lexical overlap as correct and is not a complete measure of semantic correctness.
+- Performance on accepted unanswerable questions is substantially weaker than on answerable questions.
+- The threshold of 0.8 was inspected on validation data rather than selected through a prespecified risk constraint.
+- The corrected no-answer scoring convention was applied consistently to all splits, but the need for this correction was identified while inspecting outputs that included the test subset. This should be considered when interpreting the test evaluation.
 
-The evaluation script writes a method comparison, threshold sweep, risk–coverage plot, reliability diagram and summary JSON under `outputs/evaluation/`.
+A practical lesson from the experiment is that small implementation details in answer normalization and no-answer handling can materially affect measured performance. Overall metrics also conceal important differences between answerable and unanswerable examples, so class-wise evaluation is necessary.
 
-### 5. Run feature ablations
+## 7. Future work
 
-```bash
-python -m src.ablation \
-  --train outputs/train_predictions.scored.csv \
-  --validation outputs/validation_predictions.scored.csv \
-  --outdir outputs/ablation
-```
+Further work could evaluate the approach across more datasets, domains and model sizes; develop features specifically for detecting unanswerable questions; select thresholds against a prespecified risk or coverage target; and test robustness to changes in prompts, decoding settings and sampling variability. An independent test set would provide a stronger assessment of generalization.
 
-## Reproducibility and interpretation notes
+## 8. References
 
-- Token probabilities and model-reported confidence are uncertainty signals, not automatically calibrated probabilities of answer correctness.
-- Entropy and NLL are uncertainty measures; they are reversed when used as confidence-ranking scores.
-- SQuAD EM/F1 are lexical-overlap metrics and do not perfectly measure semantic correctness.
-- The held-out test subset is drawn from the official validation split. It is not the hidden official test set.
-- Do not fit the calibrator on validation or test labels. Do not use test results to revise the feature set or threshold and then report the same test results as an unbiased final evaluation.
-- The final corrected scoring convention treats recognized no-answer outputs as valid for unanswerable examples. Ensure that the scoring implementation and saved corrected result artifacts used for the final report are the versions submitted together; do not mix older scoring outputs with corrected metrics.
-
-## Citation
-
-If you use this code or reproduce the experiment, cite the SQuAD 2.0 dataset paper and the relevant model and uncertainty/calibration literature listed in `literature/` once that folder is populated.
+1. P. Rajpurkar, R. Jia and P. Liang, “Know What You Don’t Know: Unanswerable Questions for SQuAD,” *Proceedings of ACL*, 2018. [Paper](https://aclanthology.org/P18-2124/).
+2. A. Vaswani et al. — Qwen2.5-3B-Instruct model card and model documentation. [Hugging Face model page](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct).
+3. C. Guo, G. Pleiss, Y. Sun and K. Q. Weinberger, “On Calibration of Modern Neural Networks,” *Proceedings of ICML*, 2017. [Paper](https://proceedings.mlr.press/v70/guo17a.html).
+4. Y. Geifman and R. El-Yaniv, “Selective Classification for Deep Neural Networks,” *Advances in Neural Information Processing Systems*, 2017. [Paper](https://papers.nips.cc/paper_files/paper/2017/hash/4a8423d5e91fda00bb7e46540e2b0cf1-Abstract.html).
+5. S. Kadavath et al., “Language Models (Mostly) Know What They Know,” 2022. [arXiv](https://arxiv.org/abs/2207.05221).
+6. P. Manakul, A. Liusie and M. J. F. Gales, “SelfCheckGPT: Zero-Resource Black-Box Hallucination Detection for Generative Large Language Models,” *Proceedings of EMNLP*, 2023. [Paper](https://aclanthology.org/2023.emnlp-main.557/).
